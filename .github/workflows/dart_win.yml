@@ -50,6 +50,27 @@ jobs:
           cmd /c "`"$vcvars`" >nul && set" | ForEach-Object {
             if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
           }
+      # flutter-action 用 `unzip -q -o <zip> -d <dir>` 解压 SDK，新版 windows
+      # runner 镜像不再自带 unzip，缺失时用镜像自带的 7-Zip 代替。
+      - name: Provide unzip for flutter-action
+        shell: bash
+        run: |
+          if command -v unzip >/dev/null; then exit 0; fi
+          sevenzip='/c/Program Files/7-Zip/7z.exe'
+          test -x "$sevenzip"
+          bin="$(cygpath -u "$RUNNER_TEMP")/unzip-shim"
+          mkdir -p "$bin"
+          cat > "$bin/unzip" <<'EOF'
+          #!/bin/bash
+          set -eu
+          if [ "$#" -ne 5 ] || [ "$1 $2 $4" != '-q -o -d' ]; then
+            echo "unzip shim: unsupported arguments: $*" >&2
+            exit 2
+          fi
+          exec '/c/Program Files/7-Zip/7z.exe' x -y -bso0 -bsp0 "-o$(cygpath -w "$5")" "$(cygpath -w "$3")"
+          EOF
+          chmod +x "$bin/unzip"
+          cygpath -w "$bin" >> "$GITHUB_PATH"
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
           channel: stable
