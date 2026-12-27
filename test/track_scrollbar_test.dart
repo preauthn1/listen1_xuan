@@ -57,6 +57,12 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  // 滑块由 CustomPaint 直接绘制，只在 FadeTransition 内查找，避开列表自身的绘制。
+  final thumbPaint = find.descendant(
+    of: find.descendant(of: find.byType(TrackScrollbar), matching: find.byType(FadeTransition)),
+    matching: find.byType(CustomPaint),
+  );
+
   testWidgets('track press immediately centers thumb and follows pointer to both ends', (tester) async {
     final controller = ScrollController();
     addTearDown(controller.dispose);
@@ -66,10 +72,11 @@ void main() {
     // 400 高的轨道两端各留 2，最小滑块高 48。
     expect(controller.offset, closeTo((300 - 2 - 24) / (396 - 48) * 3600, 0.01));
     await tester.pump();
-    final thumb = tester.widgetList<PositionedDirectional>(
-      find.descendant(of: find.byType(TrackScrollbar), matching: find.byType(PositionedDirectional)),
-    ).singleWhere((widget) => widget.height != null);
-    expect(thumb.top! + thumb.height! / 2, closeTo(300, 0.01));
+    expect(thumbPaint, paints..something((method, arguments) {
+      if (method != #drawRRect) return false;
+      final thumb = arguments.first as RRect;
+      return (thumb.center.dy - 300).abs() < 0.01 && (thumb.height - 48).abs() < 0.01;
+    }));
     await gesture.moveTo(const Offset(250, 450));
     expect(controller.offset, controller.position.maxScrollExtent);
     await gesture.moveTo(const Offset(275, -20));
@@ -176,7 +183,9 @@ void main() {
     expect(thumbOpacity(tester), 0);
     expect(tester.getSize(find.byType(ListView)).width, 300);
     // 只绘制滑块，没有轨道背景。
-    expect(find.descendant(of: find.byType(TrackScrollbar), matching: find.byType(DecoratedBox)), findsOneWidget);
+    expect(find.descendant(of: find.byType(TrackScrollbar), matching: find.byType(DecoratedBox)), findsNothing);
+    expect(thumbPaint, paintsExactlyCountTimes(#drawRRect, 1));
+    expect(thumbPaint, paintsExactlyCountTimes(#drawRect, 0));
     final gesture = await tester.startGesture(const Offset(290, 300));
     expect(controller.offset, greaterThan(2000));
     await tester.pump(const Duration(seconds: 2));
