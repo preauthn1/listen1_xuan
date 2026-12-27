@@ -1,28 +1,9 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
-import 'package:hyper_thread_downloader/hyper_thread_downloader.dart';
+import 'package:xuan_downloader/xuan_downloader.dart';
 import 'package:listen1_xuan/widgets/ext/ext_widget.dart';
-
-
-/// 下载进度信息
-class DownloadProgressInfo {
-  final double progress;
-  final double speed;
-  final double remainTime;
-  final int currentCount;
-  final int totalCount;
-
-  DownloadProgressInfo({
-    required this.progress,
-    required this.speed,
-    required this.remainTime,
-    required this.currentCount,
-    required this.totalCount,
-  });
-}
 
 class HyperDownloadController extends GetxController {
   final isDownloading = false.obs;
@@ -31,157 +12,61 @@ class HyperDownloadController extends GetxController {
   final remainTime = 0.0.obs;
   final currentCount = 0.obs;
   final totalCount = 0.obs;
-  int _currentTaskId = -1;
+  DownloadTask? _task;
   bool _dialogShown = false;
-  late HyperDownload _hyperDownload;
 
-  @override
-  void onInit() {
-    super.onInit();
-    _hyperDownload = HyperDownload();
-  }
-
-  /// 开始下载文件
-  /// [url] 下载链接
-  /// [savePath] 保存路径
-  /// [context] BuildContext，仅在 [showDialog] 为 true 时需要
-  /// [threadCount] 线程数
-  /// [showDialog] 是否显示下载进度对话框，默认为 true
-  /// [onComplete] 下载完成回调
-  /// [onFailed] 下载失败回调
-  /// [onProgress] 下载进度回调，返回进度信息
   Future<void> downloadFile({
     required String url,
     required String savePath,
-    BuildContext? context,
-    int threadCount = 8,
+    required Future<void> Function() onComplete,
+    required void Function(String) onFailed,
+    String? digest,
     bool showDialog = true,
-    Future<void> Function()? onComplete,
-    Function(String)? onFailed,
-    Function(DownloadProgressInfo)? onProgress,
+    void Function(DownloadProgress)? onProgress,
   }) async {
-    // onFailed 只报告一次：下载失败、完成处理失败、异常只会走其中一条。
-    var failureReported = false;
-    void reportFailure(String reason) {
-      isDownloading.value = false;
-      _closeDownloadDialog();
-      if (failureReported) return;
-      failureReported = true;
-      onFailed?.call(reason);
+    if (_task != null) {
+      onFailed('已有下载任务正在进行');
+      return;
     }
-
+    final task = DownloadTask(
+      concurrency: Platform.numberOfProcessors.clamp(2, 8),
+      onProgress: (info) {
+        downloadProgress.value = info.fraction;
+        downloadSpeed.value = info.bytesPerSecond;
+        remainTime.value = info.remainingSeconds;
+        currentCount.value = info.received;
+        totalCount.value = info.total;
+        onProgress?.call(info);
+      },
+    );
+    _task = task;
+    isDownloading.value = true;
+    downloadProgress.value = downloadSpeed.value = 0;
+    remainTime.value = -1;
+    currentCount.value = 0;
+    totalCount.value = -1;
+    if (showDialog) _showDownloadDialog();
     try {
-      // 重置下载状态
-      _resetDownloadState();
-      if (File(savePath).existsSync()) {
-        await File(savePath).delete();
-      }
-      isDownloading.value = true;
-
-      // 如果需要显示对话框，则显示下载进度对话框
-      if (showDialog && context != null) {
-        _showDownloadDialog();
-      }
-
       // 只直连下载源，不经过任何镜像或中转。
-      final failure = await _runDownload(
-        url: url,
-        savePath: savePath,
-        threadCount: threadCount,
-        onProgress: onProgress,
+      await task.download(
+        [Uri.parse(url)],
+        File(savePath),
+        sha256Hex: digest == null || digest.trim().isEmpty ? null : digest,
       );
-      if (!isDownloading.value) return; // 用户已取消
-      if (failure != null) {
-        reportFailure('下载失败: $failure');
-        return;
-      }
-
-      // 字节已下载完：先关掉带「取消」按钮的进度框，再做校验、解压、安装，
-      // 否则进度框会在 100% 时一直挡着（安卓上直到系统安装器返回）。
-      _closeDownloadDialog();
-      try {
-        await onComplete?.call();
-      } catch (error) {
-        reportFailure('下载完成处理失败: $error');
-        return;
-      }
-      isDownloading.value = false;
-    } catch (e) {
-      debugPrint('Download error: $e');
-      reportFailure(e.toString());
-    }
-  }
-
-  Completer<String?>? _activeAttempt;
-
-  /// 运行一次下载；成功返回 null，失败返回原因。取消时返回「已取消」。
-  Future<String?> _runDownload({
-    required String url,
-    required String savePath,
-    required int threadCount,
-    Function(DownloadProgressInfo)? onProgress,
-  }) async {
-    final completer = Completer<String?>();
-    _activeAttempt = completer;
-    try {
-      _hyperDownload.startDownload(
-        url: url,
-        savePath: savePath,
-        threadCount: threadCount,
-        downloadProgress:
-            ({
-              required double progress,
-              required double speed,
-              required double remainTime,
-              required int count,
-              required int total,
-            }) {
-              downloadProgress.value = progress;
-              downloadSpeed.value = speed;
-              this.remainTime.value = remainTime;
-              currentCount.value = count;
-              totalCount.value = total;
-              // 调用进度回调
-              onProgress?.call(
-                DownloadProgressInfo(
-                  progress: progress,
-                  speed: speed,
-                  remainTime: remainTime,
-                  currentCount: count,
-                  totalCount: total,
-                ),
-              );
-            },
-        downloadComplete: () {
-          debugPrint('Download completed');
-          if (!completer.isCompleted) completer.complete(null);
-        },
-        downloadFailed: (String reason) {
-          debugPrint('Download failed: $reason');
-          if (!completer.isCompleted) completer.complete(reason);
-        },
-        downloadTaskId: (int id) {
-          debugPrint('Download task id: $id');
-          _currentTaskId = id;
-        },
-        prepareWorking: (bool ret) {
-          debugPrint('Prepare working: $ret');
-        },
-        downloadingLog: (String log) {
-          debugPrint('Downloading log: $log');
-        },
-        workingMerge: (bool ret) {
-          debugPrint('Working merge: $ret');
-        },
-      );
-    } catch (e) {
-      debugPrint('Download error: $e');
-      if (!completer.isCompleted) completer.complete(e.toString());
-    }
-    try {
-      return await completer.future;
+    } on DownloadCancelled {
+      return;
+    } catch (error) {
+      onFailed(error.toString());
+      return;
     } finally {
-      if (identical(_activeAttempt, completer)) _activeAttempt = null;
+      _task = null;
+      isDownloading.value = false;
+      if (showDialog) _closeDownloadDialog();
+    }
+    try {
+      await onComplete();
+    } catch (error) {
+      onFailed('下载完成处理失败: $error');
     }
   }
 
@@ -197,28 +82,30 @@ class HyperDownloadController extends GetxController {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                LinearProgressIndicator(value: downloadProgress.value),
-                16.sbh,
-                Text(
-                  '进度: ${(downloadProgress.value * 100).toStringAsFixed(2)}%',
+                LinearProgressIndicator(
+                  value: totalCount.value > 0 ? downloadProgress.value : null,
                 ),
+                16.sbh,
+                if (totalCount.value > 0)
+                  Text(
+                    '进度: ${(downloadProgress.value * 100).toStringAsFixed(2)}%',
+                  ),
                 8.sbh,
                 Text('速度: ${_formatSpeed(downloadSpeed.value)}'),
                 8.sbh,
                 Text('剩余时间: ${_formatTime(remainTime.value)}'),
                 8.sbh,
-                Text('已下载: ${currentCount.value} / ${totalCount.value}'),
+                Text(
+                  totalCount.value > 0
+                      ? '已下载: ${currentCount.value} / ${totalCount.value}'
+                      : '已下载: ${currentCount.value} B',
+                ),
               ],
             ),
           ),
         ),
         actions: [
-          TextButton(
-            onPressed: () async {
-              await cancelDownload();
-            },
-            child: const Text('取消'),
-          ),
+          TextButton(onPressed: cancelDownload, child: const Text('取消')),
         ],
       ),
     );
@@ -267,37 +154,11 @@ class HyperDownloadController extends GetxController {
     }
   }
 
-  /// 取消下载任务
-  Future<void> cancelDownload() async {
-    if (_currentTaskId != -1) {
-      debugPrint('Cancelling download task: $_currentTaskId');
-      try {
-        // 取消下载任务
-        _hyperDownload.stopDownload(id: _currentTaskId);
-      } catch (e) {
-        debugPrint('Stop download error: $e');
-      }
-    }
-    isDownloading.value = false;
-    _closeDownloadDialog();
-    _currentTaskId = -1;
-    final attempt = _activeAttempt;
-    if (attempt != null && !attempt.isCompleted) attempt.complete('已取消');
-  }
-
-  /// 重置下载状态
-  void _resetDownloadState() {
-    downloadProgress.value = 0.0;
-    downloadSpeed.value = 0.0;
-    remainTime.value = 0.0;
-    currentCount.value = 0;
-    totalCount.value = 0;
-    _currentTaskId = -1;
-  }
+  void cancelDownload() => _task?.cancel();
 
   @override
   void onClose() {
-    isDownloading.value = false;
+    cancelDownload();
     super.onClose();
   }
 }

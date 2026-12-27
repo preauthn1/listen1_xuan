@@ -44,6 +44,7 @@ import 'widgets/container_with_outer_shadow.dart';
 import 'package:media_kit/media_kit.dart' hide Track;
 import 'package:animated_digit/animated_digit.dart';
 import 'widgets/showVolumeSlider.dart';
+import 'pages/play/play_sheet_edge_drag.dart';
 
 part 'pages/play/play_v2.dart';
 part 'pages/play/play_h.dart';
@@ -509,16 +510,6 @@ Offset? position;
 
 class _PlayState extends State<Play> {
   @override
-  void initState() {
-    super.initState();
-  }
-
-  @override
-  void dispose() {
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     Widget ctx_bu = GetBuilder<AudioHandlerController>(
       builder: (controller) {
@@ -533,8 +524,14 @@ class _PlayState extends State<Play> {
             ),
           );
         } else {
-          Widget tW = widget.horizon ? playH().sbh(60) : playV2;
-          return tW;
+          if (widget.horizon) return playH().sbh(60);
+          final player = playV2;
+          return isIos
+              ? PlaySheetEdgeDrag(
+                  controller: _playController.sheetController,
+                  child: player,
+                )
+              : player;
         }
       },
     );
@@ -597,6 +594,7 @@ Future<void> globalPlay() async {
 }
 
 Future<void> globalPause() async {
+  _playController.onUserPause();
   _playController.music_player.pause();
 }
 
@@ -1018,6 +1016,12 @@ class AudioPlayerHandler extends BaseAudioHandler with SeekHandler {
 
   PlaybackState _transformEvent(bool playing) {
     if (_music_player.state.playing) _sessionIdle = false;
+    // 换曲时 mpv 会先停后载，这里把短暂 paused 吞掉：
+    // 一旦把 paused 上报给系统，MediaRemote 会把 Now Playing 归属让给其它应用
+    // （如已暂停的 Apple Music），且恢复播放后也不会自动收回。
+    final playingForSystem =
+        _music_player.state.playing ||
+        _playController.isInTrackSwitchWindow;
     // 没有任何曲目时上报 idle：既不会激活会话，也会让已激活的会话被释放，
     // 避免控制中心出现点不动的占位卡片
     final noTrack = _playController.nowPlayingTrackRx.value == null;
@@ -1037,7 +1041,7 @@ class AudioPlayerHandler extends BaseAudioHandler with SeekHandler {
                 ? AudioProcessingState.completed
                 : AudioProcessingState.ready),
       updatePosition: _music_player.state.position,
-      playing: _music_player.state.playing,
+      playing: playingForSystem,
       bufferedPosition: _music_player.state.buffer,
       queueIndex: _currentQueueIndex,
     );

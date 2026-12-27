@@ -132,6 +132,19 @@ class PasteController extends GetxController {
     }
   }
 
+  // A connected but ambiguous LAN target is not a missing connection.
+  bool _offline(
+    WebSocketClientController? client,
+    WebSocketCardController? server,
+  ) {
+    if (client?.isConnected == true) return false;
+    if ((server?.clientCount ?? 0) > 0) {
+      showInfoSnackbar('已连接多个 WebSocket 客户端', '请仅保留一个客户端后再发送');
+      return false;
+    }
+    return true;
+  }
+
   /// 文件粘贴回调
   void onFilesPasted(List<String> files) {
     debugPrint('[PasteController] 粘贴了 ${files.length} 个文件');
@@ -164,7 +177,7 @@ class PasteController extends GetxController {
       return;
     }
 
-    // 没有连接时，仅本地提示
+    if (!_offline(wsc, wss)) return;
     showInfoSnackbar('粘贴了 ${files.length} 个文件', files.first.split('/').last);
   }
 
@@ -363,7 +376,7 @@ class PasteController extends GetxController {
       return;
     }
 
-    // 没有连接时，仅本地提示
+    if (!_offline(wsc, wss)) return;
     showInfoSnackbar('粘贴了图片,但无事发生', null);
   }
 
@@ -499,7 +512,9 @@ class PasteController extends GetxController {
       } else {
         showErrorSnackbar('发送剪切板到WS客户端失败', null);
       }
+      return;
     }
+    _offline(wsc, wss);
   }
 
   Future<void> onReceivedPasteText(String text) async {

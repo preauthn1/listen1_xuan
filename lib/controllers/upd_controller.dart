@@ -290,20 +290,15 @@ class UpdController extends GetxController {
   Future<void> _downloadWithHyperController({
     required String url,
     required String savePath,
-    required BuildContext context,
+    required String digest,
     required Future<void> Function() onComplete,
   }) async {
-    // 移除旧的控制器实例（如果存在）
-    if (Get.isRegistered<HyperDownloadController>()) {
-      Get.delete<HyperDownloadController>();
-    }
     final hyperDownloadController = Get.put(HyperDownloadController());
 
     await hyperDownloadController.downloadFile(
       url: url,
       savePath: savePath,
-      context: context,
-      threadCount: Platform.numberOfProcessors,
+      digest: digest,
       onComplete: onComplete,
       onFailed: (String reason) {
         showErrorSnackbar('下载失败', reason);
@@ -364,7 +359,7 @@ class UpdController extends GetxController {
         await _downloadWithHyperController(
           url: actualDownloadUrl,
           savePath: filePath,
-          context: Get.context!,
+          digest: digest,
           onComplete: () async {
             if (!await _verifySha256File(filePath, digest)) {
               try {
@@ -423,17 +418,17 @@ class UpdController extends GetxController {
       await _downloadWithHyperController(
         url: actualDownloadUrl,
         savePath: filePath,
-        context: Get.context!,
-          onComplete: () async {
-            if (!await _verifySha256File(filePath, digest)) {
-              try {
-                await File(filePath).delete();
-              } catch (_) {}
-              throw const FormatException('构建产物校验失败');
-            }
-            showSuccessSnackbar('下载成功', null);
-            await _extractAndInstallApk(tempPath, filePath);
-          },
+        digest: digest,
+        onComplete: () async {
+          if (!await _verifySha256File(filePath, digest)) {
+            try {
+              await File(filePath).delete();
+            } catch (_) {}
+            throw const FormatException('构建产物校验失败');
+          }
+          showSuccessSnackbar('下载成功', null);
+          await _extractAndInstallApk(tempPath, filePath);
+        },
       );
     } on _MissingChecksumException catch (e) {
       // 在开始下载前抛出，此时没有进度框可关。
@@ -615,8 +610,8 @@ class UpdController extends GetxController {
         await _downloadWithHyperController(
           url: actualDownloadUrl,
           savePath: filePath,
-          context: Get.context!,
-            onComplete: () async {
+          digest: digest,
+          onComplete: () async {
             if (!await _verifySha256File(filePath, digest)) {
               try {
                 await File(filePath).delete();
@@ -624,11 +619,12 @@ class UpdController extends GetxController {
               throw const FormatException('构建产物校验失败');
             }
             showSuccessSnackbar('下载成功', null);
+            await _performMacosExtractAndUpdate(tempPath, filePath);
           },
         );
+        return;
       }
 
-      // 无论是否下载，都进行解压和更新操作
       if (await File(filePath).exists()) {
         await _performMacosExtractAndUpdate(tempPath, filePath);
       } else {
@@ -831,7 +827,12 @@ class UpdController extends GetxController {
             .where(
               (entity) =>
                   entity is File &&
-                  isAndroidUpdateCache(p.basename(entity.path)) &&
+                  isAndroidUpdateCache(
+                    p.basename(entity.path).replaceFirst(
+                      RegExp(r'\.xuan\.part(?:\.map)?$'),
+                      '',
+                    ),
+                  ) &&
                   !p
                       .basenameWithoutExtension(entity.path)
                       .contains(latestBuildNumber),
@@ -1184,18 +1185,17 @@ class UpdController extends GetxController {
       }
 
       progressText.value = '正在下载';
-      if (Get.isRegistered<HyperDownloadController>()) {
-        Get.delete<HyperDownloadController>();
-      }
       final hyperDownloadController = Get.put(HyperDownloadController());
 
       await hyperDownloadController.downloadFile(
         url: downloadUrl,
         savePath: filePath,
-        threadCount: Platform.numberOfProcessors,
+        digest: digest,
         showDialog: false,
-        onProgress: (DownloadProgressInfo info) {
-          progressText.value = '${(info.progress * 100).toStringAsFixed(1)}%';
+        onProgress: (info) {
+          progressText.value = info.total > 0
+              ? '${(info.fraction * 100).toStringAsFixed(1)}%'
+              : '已下载 ${(info.received / 1048576).toStringAsFixed(1)} MB';
         },
         onComplete: () async {
           if (!await _verifySha256File(filePath, digest)) {
@@ -1213,6 +1213,8 @@ class UpdController extends GetxController {
           isUpdating.value = false;
         },
       );
+      // 下载被取消时两个回调都不会触发，这里兜底恢复按钮状态。
+      isUpdating.value = false;
     } on _MissingChecksumException catch (e) {
       isUpdating.value = false;
       await _offerOpenReleasePage(e.pageUrl);
