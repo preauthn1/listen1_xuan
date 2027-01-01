@@ -26,6 +26,7 @@ String cookiePath(Directory dir) {
 Future<void> setSaveCookie({
   required String url,
   required List<Cookie> cookies,
+  bool clearSharedDomain = false,
 }) async {
   //Save cookies
   final tempDir = await getApplicationDocumentsDirectory();
@@ -33,7 +34,7 @@ Future<void> setSaveCookie({
   await PersistCookieJar(
     ignoreExpires: true,
     storage: FileStorage(_cookiePath),
-  ).delete(Uri.parse(url));
+  ).delete(Uri.parse(url), clearSharedDomain);
   await PersistCookieJar(
     ignoreExpires: true,
     storage: FileStorage(_cookiePath),

@@ -11,7 +11,6 @@ import 'package:listen1_xuan/funcs.dart';
 import 'package:listen1_xuan/global_settings_animations.dart';
 import 'package:listen1_xuan/utils/platform_credentials.dart';
 import 'package:listen1_xuan/utils/cookie_import.dart';
-import 'package:listen1_xuan/widgets/ext/ext_widget.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:listen1_xuan/controllers/settings_controller.dart';
@@ -167,6 +166,8 @@ abstract class BaseProvider extends GetxService {
   final RxString loginError = ''.obs;
   final Rxn<ProviderUser> currentUser = Rxn<ProviderUser>();
   int _userRequestVersion = 0;
+  // Guard long-running login attempts against logout or an intervening import.
+  int get credentialVersion => _userRequestVersion;
   Future<ProviderUser?>? _userRequest;
   Future<void> _credentialWrite = Future<void>.value();
 
@@ -227,7 +228,12 @@ abstract class BaseProvider extends GetxService {
       settingsController.settings[credentialKey] = value.token;
       if (saveRightNow) await settingsController.saveSettings();
       for (final url in cookieUrls) {
-        await setSaveCookie(url: url, cookies: value.prcdCookies);
+        await setSaveCookie(
+          url: url,
+          cookies: value.prcdCookies,
+          // NetEase may set a shared .music.163.com session as well as host cookies.
+          clearSharedDomain: credentialKey == 'ne',
+        );
       }
       await Get.find<DioController>().reloadCookie();
     });

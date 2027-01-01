@@ -4,7 +4,6 @@ import 'package:extended_image/extended_image.dart';
 import 'package:flutter/material.dart';
 import 'package:listen1_xuan/controllers/DioController.dart';
 import 'package:listen1_xuan/controllers/settings_controller.dart';
-import 'package:listen1_xuan/funcs.dart';
 import 'package:listen1_xuan/models/PlayListFilter.dart';
 import 'package:listen1_xuan/models/PlayListFilters.dart';
 import 'package:listen1_xuan/models/Playlist.dart';
@@ -26,6 +25,9 @@ import 'package:convert/convert.dart';
 import 'package:listen1_xuan/utils/response_utils.dart';
 
 import 'base.dart';
+import 'netease_pc_auth.dart';
+import 'netease_pc_dialog.dart';
+import '../widgets/cookie_import_dialog.dart';
 
 enum NePlaylistType {
   playlist('neplaylist'),
@@ -68,14 +70,45 @@ class Netease extends BaseProvider {
   @override
   List<String> get cookieUrls => const ['https://music.163.com', 'https://interface3.music.163.com'];
   @override
-  List<String> get requiredCookieNames => const ['MUSIC_U', '__csrf'];
+  List<String> get requiredCookieNames => const ['MUSIC_U'];
+  @override
+  String get loginActionText => 'PC 扫码';
 
   @override
-  Future<void> login(BuildContext context) => openWebLogin(
-    context,
-    url: 'https://music.163.com/',
-    enableZoom: true,
-  );
+  Future<int> importCookies(String input) async {
+    final cookies = NeteaseSession.parse(input);
+    final version = credentialVersion;
+    final auth = createPcAuth();
+    try {
+      final verified = await auth.verify(cookies);
+      if (version != credentialVersion) {
+        throw const FormatException('账号已变更，请重新导入');
+      }
+      await saveToken(verified);
+      return verified.length;
+    } on DioException {
+      throw const FormatException('暂时无法连接网易云，请稍后重试');
+    } finally {
+      auth.close();
+    }
+  }
+
+  NeteasePcAuth createPcAuth() => NeteasePcAuth(eapi: eapi, weapi: weapi);
+
+  @override
+  Future<void> login(BuildContext context) async {
+    final choice = await showDialog<NeteaseLoginChoice>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => NeteasePcDialog(provider: this, createAuth: createPcAuth),
+    );
+    if (!context.mounted) return;
+    if (choice == NeteaseLoginChoice.file) {
+      await showCookieImportDialog(context, this);
+    } else if (choice == NeteaseLoginChoice.web) {
+      await openWebLogin(context, url: 'https://music.163.com/', enableZoom: true);
+    }
+  }
 
   @override
   String get shortDisplayName => "网易云";
@@ -114,15 +147,25 @@ class Netease extends BaseProvider {
   );
 
   Future<String> getCsrf() async {
-    final cookies = CookieUtils.parseCookieString(token);
+    // Dio may have received a newer CSRF cookie since the original import.
+    final jar = Get.find<DioController>().cookieJar;
+    final cookies = jar == null
+        ? CookieUtils.parseCookieString(token)
+        : await jar.loadForRequest(Uri.parse(cookieUrls.first));
     return CookieUtils.getCookieValue(cookies, '__csrf') ?? '';
   }
+
+  bool get _hasSession =>
+      CookieUtils.getCookieValue(CookieUtils.parseCookieString(token), 'MUSIC_U')
+          ?.isNotEmpty ?? false;
 
   static const String _anonymousCsrf = '1234567890123456';
 
   Future<String> _csrfOrAnonymous() async {
     final csrf = await getCsrf();
-    return csrf.isEmpty ? _anonymousCsrf : csrf;
+    if (csrf.isNotEmpty) return csrf;
+    // A valid PC session need not include a web CSRF token.
+    return _hasSession ? '' : _anonymousCsrf;
   }
 
   Future<dynamic> dioGetWithCookieAndCsrf(String url) async {
@@ -492,6 +535,9 @@ class Netease extends BaseProvider {
 
   Future<void> _requireNeteaseLogin() async {
     if (await getUser() == null) {
+      if (loginStatus.value == LoginStatus.failed) {
+        throw const FormatException('暂时无法确认网易云登录状态，请稍后重试');
+      }
       throw const FormatException('需要先登录网易云音乐');
     }
   }
@@ -1213,13 +1259,16 @@ class Netease extends BaseProvider {
   @override
   Future<ProviderUser?> fetchUser() async {
     const url = 'https://music.163.com/weapi/w/nuser/account/get';
+    if (!_hasSession) return null;
     final csrf = await getCsrf();
-    if (csrf.isEmpty) return null;
     final request = weapi({'csrf_token': csrf});
     final response = await dioPostWithCookieAndCsrf(url, request);
     final data = decodeResponseData(response.data);
+    if (data is! Map || (data['code'] != 200 && data['code'] != 301)) {
+      throw const FormatException('暂时无法确认网易云登录状态');
+    }
     final account = data['account'];
-    if (account == null) return null;
+    if (data['code'] == 301 || account == null) return null;
     return ProviderUser(
       platform: name,
       userId: '${account['id']}',

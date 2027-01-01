@@ -263,6 +263,7 @@ Widget _loginRow({
   required String label,
   required VoidCallback onPressed,
   VoidCallback? onImportCookie,
+  String importTooltip = '导入 Cookie',
   bool loggedIn = false,
   VoidCallback? onLogout,
   bool loading = false,
@@ -332,7 +333,7 @@ Widget _loginRow({
   final importAction = onImportCookie == null
       ? null
       : IconButton(
-          tooltip: '导入 Cookie',
+          tooltip: importTooltip,
           onPressed: onImportCookie,
           icon: const Icon(Icons.cookie_outlined),
         );
@@ -420,6 +421,7 @@ Widget _buildThirdPartyLoginPanel(BuildContext context) {
                   }),
                   label: provider.loginActionText,
                   onPressed: () => provider.login(context),
+                  importTooltip: provider.credentialKey == 'ne' ? '导入 PC 授权或 Cookie' : '导入 Cookie',
                   onImportCookie: provider.supportCookieImport
                       ? () => showCookieImportDialog(context, provider)
                       : null,

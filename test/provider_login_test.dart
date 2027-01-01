@@ -249,6 +249,47 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  test('NetEase defaults to PC scan and accepts a PC export without Web csrf', () {
+    final provider = Netease();
+    expect(provider.loginActionText, 'PC 扫码');
+    expect(provider.requiredCookieNames, ['MUSIC_U']);
+  });
+
+  test('NetEase switches users without stale shared-domain credentials, then logs out', () async {
+    final provider = Netease();
+    final site = Uri.parse(provider.cookieUrls.first);
+    final storage = FileStorage(cookiePath(directory));
+    final jar = PersistCookieJar(storage: storage, ignoreExpires: true);
+    await jar.saveFromResponse(site, [Cookie('MUSIC_U','previous')..domain='.music.163.com']);
+    await provider.saveToken('MUSIC_U=next',refreshUser:false);
+    for(final url in provider.cookieUrls){
+      final stored = await PersistCookieJar(storage:storage,ignoreExpires:true).loadForRequest(Uri.parse(url));
+      expect(stored.where((c)=>c.name=='MUSIC_U').map((c)=>c.value), ['next']);
+    }
+    await provider.logout();
+    expect(await storedCookies(provider),isEmpty);
+  });
+
+  test('NetEase PC session works without Web csrf, and later uses cookie jar csrf', () async {
+    final provider = Netease();
+    settings.settings['ne'] = 'MUSIC_U=example';
+    final jar = PersistCookieJar(storage: FileStorage(cookiePath(directory)), ignoreExpires: true);
+    dio.cookieJar = jar;
+    final site = Uri.parse('https://music.163.com');
+    await jar.saveFromResponse(site,[Cookie('MUSIC_U','example')]);
+    dio.dioWithCookieManager.interceptors.add(CookieManager(jar));
+    final calls = <RequestOptions>[];
+    dio.dioWithCookieManager.interceptors.add(InterceptorsWrapper(onRequest:(r,h){
+      calls.add(r);
+      h.resolve(Response(requestOptions:r,statusCode:200,data:{'code':200,'account':{'id':1},'profile':{'nickname':'demo'}}));
+    }));
+    expect((await provider.getUser())?.name, 'demo');
+    expect(calls.single.uri.queryParameters['csrf_token']??'', isEmpty);
+    settings.settings['ne'] = 'MUSIC_U=example; __csrf=old';
+    await jar.saveFromResponse(site,[Cookie('__csrf','new')]);
+    expect(await provider.getCsrf(),'new');
+  });
+
   test('missing NetEase csrf is not a request failure and success clears a previous error', () async {
     final netease = Netease();
     settings.settings[netease.credentialKey] = 'unrelated=value';
